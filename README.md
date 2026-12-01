@@ -232,6 +232,74 @@ preço, contacto e se suporta reserva online (`reservable`). `OpeningHours`
 guarda o horário de abertura de cada campo, por tipo de dia (dia de semana
 ou fim de semana).
 
+## Decisões técnicas
+
+As escolhas principais do backend, o problema que resolvem e o custo que
+aceitei em cada uma.
+
+### Reservas
+
+- **Duas reservas no mesmo horário.** Dois pedidos em simultâneo podiam ver
+  o mesmo horário livre e reservá-lo os dois. A criação da reserva usa
+  bloqueio pessimista na base de dados, com um teste de concorrência que o
+  comprova. Custo: pedidos para o mesmo campo esperam uns pelos outros, o
+  que com o volume atual não se nota.
+- **Horários depois da meia-noite.** Há campos que fecham à 01:00 e reservam
+  de 30 em 30 minutos. O horário pertence ao dia em que abre, abertura e
+  fecho são `LocalTime` (se o fecho é anterior à abertura, fecha no dia
+  seguinte) e a disponibilidade devolve cada slot com data e hora
+  completas. Rejeitei devolver também o resto do dia anterior na resposta
+  de cada dia, porque repetia slots e obrigava a consultar o dia anterior
+  em todos os pedidos. Há um caso limite conhecido (dia seguinte sem
+  horário) que ficou documentado e não corrigido, porque não acontece com
+  os dados atuais.
+- **Duração do slot por campo.** Cada campo tem `slotMinutes` (60 por
+  omissão), em vez de um enum de 30 ou 60, para suportar outras durações
+  sem mudar o modelo. O início da reserva tem de coincidir com a grelha, a
+  duração é múltipla do slot e o preço é proporcional aos minutos.
+- **Mudar a API sem partir produção.** Backend e frontend fazem deploy em
+  separado, por isso a mudança foi feita em sete PRs pequenos: o backend
+  devolveu os campos novos ao lado dos antigos, o frontend passou a usar os
+  novos e só no fim os antigos foram removidos.
+
+### Dados e migrações
+
+- **Flyway com o esquema validado.** A primeira migração regista o esquema
+  de produção que já existia, e em produção o Hibernate corre com
+  `ddl-auto=validate`. Uma migração aplicada nunca se edita: quando a V6
+  foi para produção vazia por engano, a correção foi a V7.
+- **Integridade.** Email único garantido por restrição na base de dados
+  (V8). O utilizador de demonstração saiu do seed de produção.
+
+### Segurança
+
+- **Autenticação.** JWT com Spring Security e passwords com BCrypt. Um token
+  inválido não devolve erro por si só: o pedido segue como não autenticado
+  e as rotas protegidas recusam-no.
+- **Password forte**, validada no registo, no `UserService`.
+- **Limite de tentativas de login por IP**, num filtro com contadores em
+  Caffeine. Limitar por email deixava qualquer pessoa bloquear a conta de
+  outra. Os contadores ficam em memória porque há uma só instância; com
+  várias teriam de passar para um sítio partilhado.
+- **Cada utilizador só lê os seus dados** pessoais e as suas reservas.
+
+### Desempenho e API
+
+- **Cache com Caffeine em vez de Redis.** Com uma só instância, o Redis
+  seria mais um serviço para manter sem ganho. Expira ao fim de 10 minutos
+  e guarda DTOs, não entidades.
+- **Paginação, e uma pesquisa sem resultados devolve `200` com `[]`**, não
+  `404`: não encontrar nada não é um erro.
+- **Swagger público em produção**, para quem avalia o projeto poder
+  explorar a API.
+
+### Entrega
+
+- **Docker multi-stage**, com a imagem final a correr sem root.
+- **CI no GitHub Actions** e `main` protegida: tudo entra por PR.
+- **Deploy** do backend no Railway e do frontend na Vercel, com as origens
+  de CORS definidas por configuração.
+
 ## Fora do MVP
 
 - **Backoffice** para gerir campos e ver reservas, com autenticação por
